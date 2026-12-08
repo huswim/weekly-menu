@@ -12,12 +12,27 @@ import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 ROOT = Path(__file__).resolve().parent.parent / 'dist'
 BOARD = 'https://www.mma.go.kr/educenter/board/boardList.do?mc=mma0001927&gesipan_id=230'
 ORIGIN = 'https://www.mma.go.kr'
 DATE = re.compile(r'(20\d\d)\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*\.?\s*[~～-]\s*(?:(20\d\d)\s*[.\-/]\s*)?(\d{1,2})\s*[.\-/]\s*(\d{1,2})')
 ALLERGENS = {'난류','우유','메밀','땅콩','대두','밀','고등어','게','새우','돼지고기','복숭아','토마토','아황산류','호두','닭고기','쇠고기','소고기','오징어','조개류','잣'}
+
+class MenuValidationError(ValueError):
+    """The source cannot supply a verified menu for this week."""
+
+
+def official_post(url):
+    parts = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qs(parts.query)
+    return (parts.scheme == 'https' and parts.netloc == 'www.mma.go.kr'
+            and parts.path == '/educenter/board/boardView.do'
+            and query.get('gesipan_id') == ['230']
+            and len(query.get('gsgeul_no', [])) == 1
+            and re.fullmatch(r'[0-9]+', query['gsgeul_no'][0]))
+
 
 def fetch(url):
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 weekly-menu/1.0'})
@@ -39,7 +54,7 @@ def posts(markup):
 
 def parse_pdf(blob, start, end):
     if not blob.startswith(b'%PDF-'):
-        raise ValueError('Attachment is not a PDF')
+        raise MenuValidationError('Attachment is not a PDF')
     reader = PdfReader(io.BytesIO(blob))
     days = []
     for page in reader.pages[1:]:
@@ -50,8 +65,8 @@ def parse_pdf(blob, start, end):
         month, day = map(int, heading.group(1, 2))
         candidates = [start + dt.timedelta(days=n) for n in range((end-start).days+1)]
         date = next((d for d in candidates if (d.month,d.day)==(month,day)), None)
-        if not date or '월화수목금'[date.weekday()] != heading.group(3):
-            raise ValueError('PDF date does not match post')
+        if not date or date.weekday() >= 5 or '월화수목금'[date.weekday()] != heading.group(3):
+            raise MenuValidationError('PDF date does not match post')
         sections = {k: [] for k in ('조식','중식A','중식B','석식A','석식B')}
         section = None
         body = text.split('구분 메뉴', 1)[-1].split('알레르기 유발물질이 포함', 1)[0]
@@ -71,9 +86,13 @@ def parse_pdf(blob, start, end):
             name = parts[0]
             allergy = parts[1].strip() if len(parts)>1 else ''
             if not allergy and re.fullmatch(r'([가-힣])\1{3,}', name):
-                raise ValueError(f'Suspicious repeated PDF glyphs: {line}')
+                raise MenuValidationError(f'Suspicious repeated PDF glyphs: {line}')
+            if allergy.split(',')[-1].strip() == '조개류(':
+                raise MenuValidationError(
+                    f'Incomplete shellfish label on {date} {section}: {line}'
+                )
             if allergy and not all(x.strip() in ALLERGENS for x in allergy.split(',')):
-                raise ValueError(f'Unrecognized PDF row: {line}')
+                raise MenuValidationError(f'Unrecognized PDF row: {line}')
             sections[section].append({'name':name, 'allergy':allergy})
         meals=[]
         for n in ('조식','중식','석식'):
@@ -85,7 +104,7 @@ def parse_pdf(blob, start, end):
         days.append({'day':heading.group(3),'date':date.isoformat(),'meals':meals})
     expected = [start+dt.timedelta(days=n) for n in range((end-start).days+1) if (start+dt.timedelta(days=n)).weekday()<5]
     if [d['date'] for d in days] != [d.isoformat() for d in expected] or not any(m['corners'] for d in days for m in d['meals']):
-        raise ValueError('PDF pages are incomplete or out of order')
+        raise MenuValidationError('PDF pages are incomplete or out of order')
     return days
 
 def main():
@@ -94,29 +113,44 @@ def main():
     allowed = {monday, monday+dt.timedelta(days=7)}
     index_path = ROOT/'weeks.json'
     index = json.loads(index_path.read_text())
-    index['weeks'] = [w for w in index['weeks'] if dt.date.fromisoformat(w['start']) + dt.timedelta(days=6) >= monday]
-    found = False
+    previous = [w for w in index['weeks'] if w['start'] < monday.isoformat() and 'days' in w]
+    index['weeks'] = [w for w in index['weeks'] if w['start'] >= monday.isoformat()]
+    pending_pdfs = {}
+    seen = set()
     for start, end, url in posts(fetch(BOARD).decode('utf-8')):
         week = start-dt.timedelta(days=start.weekday())
-        if week not in allowed: continue
-        found = True
+        # The board lists newest posts first, including corrected reposts.
+        if week not in allowed or week in seen: continue
+        if not official_post(url):
+            raise ValueError('Unexpected education center post URL')
+        seen.add(week)
         detail = fetch(url).decode('utf-8')
         match = re.search(r'href="([^"]*boardFileDown\.do\?[^"]+)"[^>]*>\s*<img[^>]+(?:pdf|PDF)', detail, re.S)
-        if not match: raise ValueError(f'No PDF attachment: {url}')
-        blob = fetch(urllib.parse.urljoin(ORIGIN, html.unescape(match.group(1))))
-        digest = hashlib.sha256(blob).hexdigest()
-        existing = next((w for w in index['weeks'] if w['start']==week.isoformat()), None)
-        days = parse_pdf(blob, start, end)
-        # Reparse unchanged PDFs after parser fixes, but avoid redundant commits.
-        if existing and existing.get('sha256')==digest and existing.get('days')==days: continue
-        file = f'assets/menu-{week.isoformat()}.pdf'
-        (ROOT/file).write_bytes(blob)
-        entry={'start':week.isoformat(),'end':end.isoformat(),'days':days,'source':url,'pdf':file,'sha256':digest}
+        entry = {'start': week.isoformat(), 'end': end.isoformat(), 'source': url}
+        try:
+            if not match:
+                raise MenuValidationError('No PDF attachment')
+            blob = fetch(urllib.parse.urljoin(ORIGIN, html.unescape(match.group(1))))
+            days = parse_pdf(blob, start, end)
+        except (MenuValidationError, PdfReadError) as exc:
+            entry['status'] = 'withheld'
+            message = str(exc).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print(f'::warning title=Menu withheld::{week}: {message}')
+        else:
+            file = f'assets/menu-{week.isoformat()}.pdf'
+            entry.update(days=days, pdf=file, sha256=hashlib.sha256(blob).hexdigest())
+            pending_pdfs[file] = blob
         index['weeks'] = [w for w in index['weeks'] if w['start']!=entry['start']] + [entry]
-    if not found: raise ValueError('No current or upcoming week found on the board')
+    if not seen: raise ValueError('No current or upcoming week found on the board')
+    if previous and all(w.get('status') == 'withheld' for w in index['weeks']):
+        index['weeks'].append(max(previous, key=lambda w: w['start']))
     index['weeks'].sort(key=lambda w:w['start'])
+    # Validate every selected post before replacing any cached attachment.
+    for file, blob in pending_pdfs.items():
+        (ROOT/file).write_bytes(blob)
     index_path.write_text(json.dumps(index,ensure_ascii=False,indent=2)+'\n')
-    referenced = {w['pdf'] for w in index['weeks']}
+    # Keep any previously validated PDF for a held week, without linking it.
+    referenced = {w.get('pdf', f"assets/menu-{w['start']}.pdf") for w in index['weeks']}
     for path in (ROOT/'assets').glob('menu-*.pdf'):
         if str(path.relative_to(ROOT)) not in referenced: path.unlink()
 

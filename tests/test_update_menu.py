@@ -1,6 +1,10 @@
 """Regression tests for weekly-menu PDF allergen validation."""
+from contextlib import redirect_stdout
 import datetime as dt
+import io
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -60,6 +64,83 @@ class PdfAllergenTests(unittest.TestCase):
                     [item["name"] for item in items],
                     ["정상메뉴", "그린샐러드&드레싱"],
                 )
+
+    def test_incomplete_shellfish_label_never_consumes_another_row(self):
+        row = "완자전&땡초장 난류, 우유, 대두, 밀, 토마토, 닭고기, 쇠고기, 조개류("
+        for following in ("멸치고추장볶음 대두, 밀", "15곡잡곡밥/쌀밥", ""):
+            with self.subTest(following=following), self.assertRaisesRegex(
+                ValueError, "Incomplete shellfish label on 2026-11-16 조식: 완자전"
+            ):
+                self.parse_week(row + "\n" + following)
+
+    def test_invalid_second_post_preserves_cached_pdf_and_index(self):
+        today = dt.datetime.now(update_menu.ZoneInfo("Asia/Seoul")).date()
+        monday = today - dt.timedelta(days=today.weekday())
+        posts = [(day, day + dt.timedelta(days=4), update_menu.ORIGIN + "/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1")
+                 for day in (monday, monday + dt.timedelta(days=7))]
+        attachment = b'<a href="/boardFileDown.do?id=1"><img src="pdf">'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            pdf = root / f"assets/menu-{monday}.pdf"
+            pdf.write_bytes(b"cached PDF")
+            index = root / "weeks.json"
+            original = json.dumps({"weeks": [{"start": str(monday), "pdf": str(pdf.relative_to(root))}]})
+            index.write_text(original)
+            with (
+                patch.object(update_menu, "ROOT", root),
+                patch.object(update_menu, "posts", return_value=posts),
+                patch.object(update_menu, "fetch", side_effect=[
+                    b"board", attachment, b"new PDF", attachment, b"bad PDF",
+                ]),
+                patch.object(update_menu, "parse_pdf", side_effect=[
+                    [{"day": "월"}], ValueError("invalid second PDF"),
+                ]),
+                self.assertRaisesRegex(ValueError, "invalid second PDF"),
+            ):
+                update_menu.main()
+            self.assertEqual(index.read_text(), original)
+            self.assertEqual(pdf.read_bytes(), b"cached PDF")
+            self.assertEqual(list((root / "assets").iterdir()), [pdf])
+
+    def test_withhold_one_week_then_restore_corrected_attachment(self):
+        today = dt.datetime.now(update_menu.ZoneInfo("Asia/Seoul")).date()
+        monday = today - dt.timedelta(days=today.weekday())
+        following = monday + dt.timedelta(days=7)
+        url = update_menu.ORIGIN + "/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1"
+        posts = [(day, day + dt.timedelta(days=4), url) for day in (monday, following)]
+        attachment = b'<a href="/boardFileDown.do?id=1"><img src="pdf">'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            index = root / "weeks.json"
+            index.write_text('{"weeks":[]}')
+            cached = root / f"assets/menu-{monday}.pdf"
+            cached.write_bytes(b"last verified")
+            def collect(result):
+                with (
+                    patch.object(update_menu, "ROOT", root),
+                    patch.object(update_menu, "posts", return_value=posts),
+                    patch.object(update_menu, "fetch", side_effect=[
+                        b"board", attachment, b"replacement", attachment, b"next week",
+                    ]),
+                    patch.object(update_menu, "parse_pdf", side_effect=[result, ["next"]]),
+                    redirect_stdout(io.StringIO()) as log,
+                ):
+                    update_menu.main()
+                self.assertEqual("::warning title=Menu withheld::" in log.getvalue(),
+                                 isinstance(result, update_menu.MenuValidationError))
+                return json.loads(index.read_text())["weeks"]
+            held, ready = collect(update_menu.MenuValidationError("incomplete"))
+            self.assertEqual(held, {"start": str(monday), "end": str(posts[0][1]),
+                                    "source": url, "status": "withheld"})
+            self.assertEqual(cached.read_bytes(), b"last verified")
+            self.assertEqual(ready["days"], ["next"])
+            restored, following_week = collect(["corrected"])
+            self.assertNotIn("status", restored)
+            self.assertEqual(restored["days"], ["corrected"])
+            self.assertEqual(cached.read_bytes(), b"replacement")
+            self.assertEqual(following_week, ready)
 
     def test_other_repeated_glyphs_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "Suspicious repeated PDF glyphs"):
