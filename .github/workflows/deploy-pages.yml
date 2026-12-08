@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
       - uses: actions/setup-python@v5
         if: github.event_name != 'push'
         with:
@@ -37,20 +37,6 @@ jobs:
           python -m pip install pypdf==6.21.3
           python -m unittest discover -s tests -v
           python scripts/update-menu.py
-      - name: Save new menu
-        if: github.event_name != 'push'
-        id: save
-        run: |
-          git add -A dist/weeks.json dist/assets
-          if git diff --cached --quiet; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'Update weekly menu'
-            git push origin HEAD:main
-            echo 'changed=true' >> "$GITHUB_OUTPUT"
-          fi
       - name: Validate published menu entries
         run: |
           python3 - <<'PY'
@@ -59,6 +45,10 @@ jobs:
           from pathlib import Path
           weeks = json.loads(Path('dist/weeks.json').read_text())['weeks']
           for week in weeks:
+              if week.get('status') == 'withheld':
+                  if set(week) != {'start', 'end', 'source', 'status'}:
+                      raise SystemExit('Withheld week contains unexpected fields')
+                  continue
               for day in week['days']:
                   for meal in day['meals']:
                       items = meal['extra'] + meal['allergy']
@@ -71,6 +61,20 @@ jobs:
                                   f"Corrupted PDF row in {day['date']}: {name}"
                               )
           PY
+      - name: Save new menu
+        if: github.event_name != 'push' && github.ref == 'refs/heads/main'
+        id: save
+        run: |
+          git add -A dist/weeks.json dist/assets
+          if git diff --cached --quiet; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Update weekly menu'
+            git push origin HEAD:main
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Update PWA cache version
         if: github.event_name == 'push' || steps.save.outputs.changed == 'true'
         run: python3 build-pwa.py
