@@ -1,5 +1,7 @@
 """Regression tests for weekly-menu PDF allergen validation."""
+from contextlib import redirect_stdout
 import datetime as dt
+import io
 import importlib.util
 import json
 import tempfile
@@ -123,8 +125,11 @@ class PdfAllergenTests(unittest.TestCase):
                         b"board", attachment, b"replacement", attachment, b"next week",
                     ]),
                     patch.object(update_menu, "parse_pdf", side_effect=[result, ["next"]]),
+                    redirect_stdout(io.StringIO()) as log,
                 ):
                     update_menu.main()
+                self.assertEqual("::warning title=Menu withheld::" in log.getvalue(),
+                                 isinstance(result, update_menu.MenuValidationError))
                 return json.loads(index.read_text())["weeks"]
             held, ready = collect(update_menu.MenuValidationError("incomplete"))
             self.assertEqual(held, {"start": str(monday), "end": str(posts[0][1]),

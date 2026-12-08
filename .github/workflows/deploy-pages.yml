@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -26,19 +27,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: main
       - uses: actions/setup-python@v5
         if: github.event_name != 'push'
         with:
           python-version: '3.12'
       - name: Fetch and validate menu
         if: github.event_name != 'push'
-        run: |
+        run: &collect |
           python -m pip install pypdf==6.21.3
           python -m unittest discover -s tests -v
           python scripts/update-menu.py
       - name: Validate published menu entries
-        run: |
+        run: &validate |
           python3 - <<'PY'
           import json
           import re
@@ -62,7 +63,7 @@ jobs:
                               )
           PY
       - name: Save new menu
-        if: github.event_name != 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'push'
         id: save
         run: |
           git add -A dist/weeks.json dist/assets
@@ -87,3 +88,19 @@ jobs:
       - uses: actions/deploy-pages@v4
         if: github.event_name == 'push' || steps.save.outputs.changed == 'true'
         id: deployment
+
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and validate menu
+        run: *collect
+      - name: Validate published menu entries
+        run: *validate
+      - run: python3 build-pwa.py
