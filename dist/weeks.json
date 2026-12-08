@@ -1384,6 +1384,12 @@
       "source": "https://www.mma.go.kr/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1523539&pageIndex=1&searchCondition=&searchKeyword=&pageUnit=10&mc=mma0001927",
       "pdf": "assets/menu-2026-11-23.pdf",
       "sha256": "575e7166b356e7d8c71a089fc92ea774baccf370ebf89462d4d3efd737568434"
+    },
+    {
+      "start": "2026-12-07",
+      "end": "2026-12-11",
+      "source": "https://www.mma.go.kr/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1523633&pageIndex=1&searchCondition=&searchKeyword=&pageUnit=10&mc=mma0001927",
+      "status": "withheld"
     }
   ]
 }
