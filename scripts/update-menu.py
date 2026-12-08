@@ -72,6 +72,10 @@ def parse_pdf(blob, start, end):
             allergy = parts[1].strip() if len(parts)>1 else ''
             if not allergy and re.fullmatch(r'([가-힣])\1{3,}', name):
                 raise ValueError(f'Suspicious repeated PDF glyphs: {line}')
+            if allergy.split(',')[-1].strip() == '조개류(':
+                raise ValueError(
+                    f'Incomplete shellfish label on {date} {section}: {line}'
+                )
             if allergy and not all(x.strip() in ALLERGENS for x in allergy.split(',')):
                 raise ValueError(f'Unrecognized PDF row: {line}')
             sections[section].append({'name':name, 'allergy':allergy})
@@ -95,6 +99,7 @@ def main():
     index_path = ROOT/'weeks.json'
     index = json.loads(index_path.read_text())
     index['weeks'] = [w for w in index['weeks'] if dt.date.fromisoformat(w['start']) + dt.timedelta(days=6) >= monday]
+    pending_pdfs = {}
     found = False
     for start, end, url in posts(fetch(BOARD).decode('utf-8')):
         week = start-dt.timedelta(days=start.weekday())
@@ -110,11 +115,14 @@ def main():
         # Reparse unchanged PDFs after parser fixes, but avoid redundant commits.
         if existing and existing.get('sha256')==digest and existing.get('days')==days: continue
         file = f'assets/menu-{week.isoformat()}.pdf'
-        (ROOT/file).write_bytes(blob)
+        pending_pdfs[file] = blob
         entry={'start':week.isoformat(),'end':end.isoformat(),'days':days,'source':url,'pdf':file,'sha256':digest}
         index['weeks'] = [w for w in index['weeks'] if w['start']!=entry['start']] + [entry]
     if not found: raise ValueError('No current or upcoming week found on the board')
     index['weeks'].sort(key=lambda w:w['start'])
+    # Validate every selected post before replacing any cached attachment.
+    for file, blob in pending_pdfs.items():
+        (ROOT/file).write_bytes(blob)
     index_path.write_text(json.dumps(index,ensure_ascii=False,indent=2)+'\n')
     referenced = {w['pdf'] for w in index['weeks']}
     for path in (ROOT/'assets').glob('menu-*.pdf'):
