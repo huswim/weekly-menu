@@ -69,15 +69,20 @@ def parse_pdf(blob, start, end):
             raise MenuValidationError('PDF date does not match post')
         sections = {k: [] for k in ('조식','중식A','중식B','석식A','석식B')}
         section = None
+        if '구분 메뉴' not in text or '알레르기 유발물질이 포함' not in text:
+            raise MenuValidationError('Missing PDF table boundary')
         body = text.split('구분 메뉴', 1)[-1].split('알레르기 유발물질이 포함', 1)[0]
-        for line in body.splitlines():
+        lines = body.splitlines()
+        for i, line in enumerate(lines):
             line = line.strip()
             if not line or line == '알레르기': continue
             found = re.match(r'^(조식|중식\s*[AB]|석식\s*[AB])\s*', line)
             if found:
                 section = found.group(1).replace(' ', '')
                 line = line[found.end():].strip()
-            if not section or not line: continue
+            if not section:
+                raise MenuValidationError(f'Missing PDF meal section: {line}')
+            if not line: continue
             # Some PDFs emit detached '우' glyphs immediately before the footer.
             # They are extraction artifacts, not dishes or allergen labels.
             if re.fullmatch(r'우+', line):
@@ -87,13 +92,27 @@ def parse_pdf(blob, start, end):
             allergy = parts[1].strip() if len(parts)>1 else ''
             if not allergy and re.fullmatch(r'([가-힣])\1{3,}', name):
                 raise MenuValidationError(f'Suspicious repeated PDF glyphs: {line}')
-            if allergy.split(',')[-1].strip() == '조개류(':
-                raise MenuValidationError(
-                    f'Incomplete shellfish label on {date} {section}: {line}'
+            labels = [label.strip() for label in allergy.split(',')]
+            if labels[-1] == '조개류(':
+                # Only accept the observed truncation between two distinct dish rows.
+                following = lines[i + 1].strip().split(maxsplit=1) if i + 1 < len(lines) else []
+                named_dish = r'(?=[^ ]*[가-힣])[가-힣0-9&/]+'
+                clear_next = following == ['15곡잡곡밥/쌀밥'] or (
+                    len(following) == 2 and re.fullmatch(named_dish, following[0])
+                    and following[0] not in ALLERGENS
+                    and all(x.strip() in ALLERGENS for x in following[1].split(','))
                 )
-            if allergy and not all(x.strip() in ALLERGENS for x in allergy.split(',')):
-                raise MenuValidationError(f'Unrecognized PDF row: {line}')
-            sections[section].append({'name':name, 'allergy':allergy})
+                if (not clear_next or not re.fullmatch(named_dish, name)
+                        or name in ALLERGENS or len(labels) < 2
+                        or not all(x in ALLERGENS for x in labels[:-1])):
+                    raise MenuValidationError(f'Ambiguous incomplete PDF row: {line}')
+                item = {'name': name, 'allergy': None, 'allergyStatus': 'incomplete',
+                        'section': section}
+            else:
+                if allergy and not all(x in ALLERGENS for x in labels):
+                    raise MenuValidationError(f'Unrecognized PDF row: {line}')
+                item = {'name': name, 'allergy': allergy}
+            sections[section].append(item)
         meals=[]
         for n in ('조식','중식','석식'):
             keys = [n] if n == '조식' else [n+'A',n+'B']
@@ -138,8 +157,15 @@ def main():
             print(f'::warning title=Menu withheld::{week}: {message}')
         else:
             file = f'assets/menu-{week.isoformat()}.pdf'
-            entry.update(days=days, pdf=file, sha256=hashlib.sha256(blob).hexdigest())
-            pending_pdfs[file] = blob
+            entry.update(days=days, sha256=hashlib.sha256(blob).hexdigest())
+            incomplete = sum(item.get('allergyStatus') == 'incomplete'
+                             for day in days for meal in day['meals'] for item in meal['allergy'])
+            if incomplete:
+                entry['status'] = 'partial'
+                print(f'::warning title=Menu partial::{week}: {incomplete} incomplete allergy labels')
+            else:
+                entry['pdf'] = file
+                pending_pdfs[file] = blob
         index['weeks'] = [w for w in index['weeks'] if w['start']!=entry['start']] + [entry]
     if not seen: raise ValueError('No current or upcoming week found on the board')
     if previous and all(w.get('status') == 'withheld' for w in index['weeks']):
