@@ -67,11 +67,20 @@ class PdfAllergenTests(unittest.TestCase):
 
     def test_incomplete_shellfish_label_never_consumes_another_row(self):
         row = "완자전&땡초장 난류, 우유, 대두, 밀, 토마토, 닭고기, 쇠고기, 조개류("
-        for following in ("멸치고추장볶음 대두, 밀", "15곡잡곡밥/쌀밥", ""):
-            with self.subTest(following=following), self.assertRaisesRegex(
-                ValueError, "Incomplete shellfish label on 2026-11-16 조식: 완자전"
-            ):
-                self.parse_week(row + "\n" + following)
+        for following in ("멸치고추장볶음 대두, 밀", "15곡잡곡밥/쌀밥"):
+            meal = self.parse_week(row + "\n" + following)[0]["meals"][0]
+            self.assertEqual(meal["allergy"], meal["corners"][0]["items"])
+            self.assertEqual(meal["allergy"][0], {
+                "name": "완자전&땡초장", "allergy": None, "allergyStatus": "incomplete", "section": "조식",
+            })
+            self.assertEqual(meal["allergy"][1]["name"], following.split()[0])
+
+    def test_ambiguous_partial_rows_fail(self):
+        for row in ("요리 미지, 조개류(\n다른요리 밀", "요리 밀, 조개류(",
+                    "요리 밀, 조개류(\n전복)", "밀 밀, 조개류(\n다른요리 밀",
+                    "요리 밀, 조개류(\n밀 대두"):
+            with self.subTest(row=row), self.assertRaises(update_menu.MenuValidationError):
+                self.parse_week(row)
 
     def test_invalid_second_post_preserves_cached_pdf_and_index(self):
         today = dt.datetime.now(update_menu.ZoneInfo("Asia/Seoul")).date()
@@ -94,7 +103,7 @@ class PdfAllergenTests(unittest.TestCase):
                     b"board", attachment, b"new PDF", attachment, b"bad PDF",
                 ]),
                 patch.object(update_menu, "parse_pdf", side_effect=[
-                    [{"day": "월"}], ValueError("invalid second PDF"),
+                    [{"meals": []}], ValueError("invalid second PDF"),
                 ]),
                 self.assertRaisesRegex(ValueError, "invalid second PDF"),
             ):
@@ -124,7 +133,7 @@ class PdfAllergenTests(unittest.TestCase):
                     patch.object(update_menu, "fetch", side_effect=[
                         b"board", attachment, b"replacement", attachment, b"next week",
                     ]),
-                    patch.object(update_menu, "parse_pdf", side_effect=[result, ["next"]]),
+                    patch.object(update_menu, "parse_pdf", side_effect=[result, [{"day":"화", "meals":[]}]]),
                     redirect_stdout(io.StringIO()) as log,
                 ):
                     update_menu.main()
@@ -135,10 +144,10 @@ class PdfAllergenTests(unittest.TestCase):
             self.assertEqual(held, {"start": str(monday), "end": str(posts[0][1]),
                                     "source": url, "status": "withheld"})
             self.assertEqual(cached.read_bytes(), b"last verified")
-            self.assertEqual(ready["days"], ["next"])
-            restored, following_week = collect(["corrected"])
+            self.assertEqual(ready["days"], [{"day":"화", "meals":[]}])
+            restored, following_week = collect([{"day":"월", "meals":[]}])
             self.assertNotIn("status", restored)
-            self.assertEqual(restored["days"], ["corrected"])
+            self.assertEqual(restored["days"], [{"day":"월", "meals":[]}])
             self.assertEqual(cached.read_bytes(), b"replacement")
             self.assertEqual(following_week, ready)
 
