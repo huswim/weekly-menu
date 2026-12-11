@@ -1388,6 +1388,12 @@
       ],
       "sha256": "3d418f28c7f5d1dabf0369845b6bf56f193c6fe2957ed2a9ab2954c2d217710d",
       "status": "partial"
+    },
+    {
+      "start": "2026-12-14",
+      "end": "2026-12-18",
+      "source": "https://www.mma.go.kr/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1523649&pageIndex=1&searchCondition=&searchKeyword=&pageUnit=10&mc=mma0001927",
+      "status": "withheld"
     }
   ]
 }
