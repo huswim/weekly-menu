@@ -1,12 +1,6 @@
 {
   "weeks": [
     {
-      "start": "2026-12-14",
-      "end": "2026-12-18",
-      "source": "https://www.mma.go.kr/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1523649&pageIndex=1&searchCondition=&searchKeyword=&pageUnit=10&mc=mma0001927",
-      "status": "withheld"
-    },
-    {
       "start": "2026-12-21",
       "end": "2026-12-24",
       "source": "https://www.mma.go.kr/educenter/board/boardView.do?gesipan_id=230&gsgeul_no=1523706&pageIndex=1&searchCondition=&searchKeyword=&pageUnit=10&mc=mma0001927",
